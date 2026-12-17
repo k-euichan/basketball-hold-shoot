@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>🏀 홀드 슛 농구</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{background:#14213d;color:#fff;font-family:system-ui,"Malgun Gothic",sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:10px;user-select:none;touch-action:manipulation}
+  h1{font-size:22px;margin:6px 0}
+  #hud{display:flex;gap:18px;font-size:18px;margin-bottom:6px;font-weight:700}
+  #wrap{position:relative;width:100%;max-width:800px}
+  canvas{width:100%;background:linear-gradient(#1d3557,#457b9d);border-radius:12px;display:block}
+  #shoot{margin-top:12px;width:100%;max-width:800px;padding:20px;font-size:22px;font-weight:800;border:0;border-radius:14px;background:#fca311;color:#14213d;cursor:pointer}
+  #shoot:active,#shoot.down{background:#e85d04;color:#fff}
+  #msg{position:absolute;top:10px;left:0;right:0;text-align:center;font-size:30px;font-weight:900;text-shadow:0 2px 6px #000;pointer-events:none}
+  #board{margin-top:14px;width:100%;max-width:800px;background:#0003;border-radius:12px;padding:10px 14px}
+  #board h2{font-size:16px;margin-bottom:6px}
+  #board ol{padding-left:22px;font-size:15px;line-height:1.6}
+  #name{padding:6px 8px;border-radius:6px;border:0;width:120px}
+  small{opacity:.7}
+</style>
+</head>
+<body>
+<h1>🏀 홀드 슛 농구</h1>
+<div id="hud">
+  <span>점수 <b id="score">0</b></span>
+  <span>남은 공 <b id="balls">10</b></span>
+  <span>연속 <b id="streak">0</b></span>
+  <span>최고 <b id="best">0</b></span>
+</div>
+<div id="wrap">
+  <canvas id="c" width="800" height="500"></canvas>
+  <div id="msg"></div>
+</div>
+<button id="shoot">버튼을 꾹 눌렀다 떼서 슛! (스페이스바도 가능)</button>
+<div id="board">
+  <h2>🏆 랭킹 <small id="mode"></small></h2>
+  <div style="margin-bottom:8px">이름 <input id="name" maxlength="10" placeholder="익명"> <small>게임이 끝나면 점수가 저장돼요</small></div>
+  <ol id="list"></ol>
+</div>
+
+<script>
+// ===== Supabase 설정 (비워두면 이 브라우저(localStorage)에만 저장) =====
+const SUPABASE_URL = "";      // 예: https://xxxx.supabase.co
+const SUPABASE_ANON_KEY = ""; // anon public key
+// =======================================================================
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const W = 800, H = 500, G = 900, R = 14, ANG = 55 * Math.PI / 180;
+const START = {x: 110, y: 420};
+const VMIN = 400, VMAX = 1100;
+const $ = id => document.getElementById(id);
+
+let score = 0, balls = 10, streak = 0, best = +localStorage.getItem('bb_best') || 0;
+let hoop, ball, charging = false, power = 0, dir = 1, state = 'ready', msgT = 0, over = false;
+
+function newHoop() {
+  const x = 480 + Math.random() * 200;
+  hoop = {x, y: 230 + Math.random() * 40, hw: 38}; // 림 중심, 절반 폭
+}
+function reset() {
+  ball = {x: START.x, y: START.y, vx: 0, vy: 0, scored: false, hit: 0};
+  state = 'ready'; power = 0; dir = 1;
+}
+function say(t) { $('msg').textContent = t; msgT = 70; }
+function hud() { $('score').textContent = score; $('balls').textContent = balls; $('streak').textContent = streak; $('best').textContent = best; }
+
+function startCharge() { if (state !== 'ready' || over) return; charging = true; $('shoot').classList.add('down'); }
+function release() {
+  $('shoot').classList.remove('down');
+  if (!charging) return; charging = false;
+  const v = VMIN + power * (VMAX - VMIN);
+  ball.vx = v * Math.cos(ANG); ball.vy = -v * Math.sin(ANG);
+  state = 'flying'; balls--; hud();
+}
+
+function rimPoints() { return [{x: hoop.x - hoop.hw, y: hoop.y}, {x: hoop.x + hoop.hw, y: hoop.y}]; }
+function collidePoint(p, r) {
+  const dx = ball.x - p.x, dy = ball.y - p.y, d = Math.hypot(dx, dy);
+  if (d < R + r && d > 0) {
+    const nx = dx / d, ny = dy / d, dot = ball.vx * nx + ball.vy * ny;
+    if (dot < 0) { ball.vx -= 1.7 * dot * nx; ball.vy -= 1.7 * dot * ny; ball.vx *= .8; ball.vy *= .8; ball.hit++; }
+    ball.x = p.x + nx * (R + r); ball.y = p.y + ny * (R + r);
+  }
+}
+
+function step(dt) {
+  if (charging) {
+    power += dir * dt * 0.9;
+    if (power >= 1) { power = 1; dir = -1; } else if (power <= 0) { power = 0; dir = 1; }
+  }
+  if (state === 'flying') {
+    const py = ball.y;
+    ball.vy += G * dt; ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+    rimPoints().forEach(p => collidePoint(p, 4));
+    // 백보드
+    const bx = hoop.x + hoop.hw + 8;
+    if (ball.x + R > bx && ball.x - R < bx + 8 && ball.y > hoop.y - 90 && ball.y < hoop.y + 8) {
+      if (ball.vx > 0) { ball.vx *= -.55; ball.x = bx - R; ball.hit++; }
+    }
+    // 득점: 림 위에서 아래로 통과
+    if (!ball.scored && py < hoop.y && ball.y >= hoop.y && ball.vy > 0 &&
+        Math.abs(ball.x - hoop.x) < hoop.hw - 6) {
+      ball.scored = true;
+      const swish = ball.hit === 0;
+      streak++; const pts = (swish ? 3 : 2) + Math.min(streak - 1, 3);
+      score += pts; if (score > best) { best = score; localStorage.setItem('bb_best', best); }
+      say(swish ? `SWISH! +${pts}` : `골인! +${pts}`); hud();
+    }
+    if (ball.y > H + 40 || ball.x > W + 60 || ball.x < -60) endShot();
+    else if (ball.y > START.y + 20 && ball.vy > 0 && ball.x > 0) { // 바닥
+      ball.y = START.y + 20; ball.vy *= -.45; ball.vx *= .8;
+      if (Math.abs(ball.vy) < 60) endShot();
+    }
+  }
+  if (msgT > 0 && --msgT === 0) $('msg').textContent = '';
+}
+function endShot() {
+  if (state !== 'flying') return;
+  if (!ball.scored) { streak = 0; say('아쉬워요!'); }
+  hud();
+  if (balls <= 0) return gameOver();
+  newHoop(); reset();
+}
+async function gameOver() {
+  over = true; state = 'over';
+  say(`게임 종료! ${score}점`);
+  await saveScore(); await loadBoard();
+  setTimeout(() => { if (confirm(`게임 종료! ${score}점\n다시 시작할까요?`)) restart(); }, 400);
+}
+function restart() { score = 0; balls = 10; streak = 0; over = false; $('msg').textContent = ''; newHoop(); reset(); hud(); }
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  // 바닥
+  ctx.fillStyle = '#c9893c'; ctx.fillRect(0, START.y + 34, W, H);
+  // 골대
+  const bx = hoop.x + hoop.hw + 8;
+  ctx.fillStyle = '#fff'; ctx.fillRect(bx, hoop.y - 90, 8, 98);
+  ctx.fillStyle = '#888'; ctx.fillRect(bx + 3, hoop.y + 8, 3, H);
+  ctx.strokeStyle = '#ddd'; ctx.lineWidth = 1.5;
+  for (let i = 0; i <= 4; i++) { const t = i / 4; ctx.beginPath(); ctx.moveTo(hoop.x - hoop.hw + t * hoop.hw * 2, hoop.y); ctx.lineTo(hoop.x - hoop.hw * .6 + t * hoop.hw * 1.2, hoop.y + 40); ctx.stroke(); }
+  ctx.strokeStyle = '#ff4d2e'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(hoop.x - hoop.hw, hoop.y); ctx.lineTo(hoop.x + hoop.hw, hoop.y); ctx.stroke();
+  // 공
+  ctx.save(); ctx.translate(ball.x, ball.y);
+  ctx.fillStyle = '#f77f00'; ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#3a1c00'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.moveTo(-R, 0); ctx.lineTo(R, 0); ctx.moveTo(0, -R); ctx.lineTo(0, R); ctx.stroke();
+  ctx.restore();
+  // 파워 게이지
+  const gx = 30, gy = 120, gw = 22, gh = 300;
+  ctx.fillStyle = '#0006'; ctx.fillRect(gx, gy, gw, gh);
+  const grd = ctx.createLinearGradient(0, gy + gh, 0, gy); grd.addColorStop(0, '#2dc653'); grd.addColorStop(.6, '#ffd60a'); grd.addColorStop(1, '#e63946');
+  ctx.fillStyle = grd; ctx.fillRect(gx, gy + gh * (1 - power), gw, gh * power);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(gx, gy, gw, gh);
+  ctx.fillStyle = '#fff'; ctx.font = '12px sans-serif'; ctx.fillText('POWER', gx - 4, gy - 8);
+  // 조준 점선 (충전 중)
+  if (charging) {
+    const v = VMIN + power * (VMAX - VMIN);
+    ctx.fillStyle = '#fff8';
+    for (let t = 0.05; t < 0.5; t += 0.05) {
+      ctx.beginPath(); ctx.arc(START.x + v * Math.cos(ANG) * t, START.y - v * Math.sin(ANG) * t + .5 * G * t * t, 3, 0, 7); ctx.fill();
+    }
+  }
+}
+
+let last = performance.now();
+function loop(now) { const dt = Math.min(.033, (now - last) / 1000); last = now; step(dt); draw(); requestAnimationFrame(loop); }
+
+// ===== 입력 =====
+const btn = $('shoot');
+btn.addEventListener('pointerdown', e => { e.preventDefault(); startCharge(); });
+window.addEventListener('pointerup', release);
+window.addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat && document.activeElement !== $('name')) { e.preventDefault(); startCharge(); } });
+window.addEventListener('keyup', e => { if (e.code === 'Space') release(); });
+
+// ===== 랭킹 (Supabase 또는 localStorage) =====
+const useDB = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+$('mode').textContent = useDB ? '(온라인)' : '(이 기기만)';
+const hdr = {apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY, 'Content-Type': 'application/json'};
+async function saveScore() {
+  const name = ($('name').value.trim() || '익명').slice(0, 10);
+  if (useDB) {
+    try { await fetch(SUPABASE_URL + '/rest/v1/scores', {method: 'POST', headers: {...hdr, Prefer: 'return=minimal'}, body: JSON.stringify({name, score})}); return; } catch (e) {}
+  }
+  const l = JSON.parse(localStorage.getItem('bb_scores') || '[]'); l.push({name, score}); localStorage.setItem('bb_scores', JSON.stringify(l));
+}
+async function loadBoard() {
+  let rows = [];
+  if (useDB) {
+    try { rows = await (await fetch(SUPABASE_URL + '/rest/v1/scores?select=name,score&order=score.desc&limit=10', {headers: hdr})).json(); } catch (e) {}
+  }
+  if (!Array.isArray(rows) || !rows.length) rows = JSON.parse(localStorage.getItem('bb_scores') || '[]').sort((a, b) => b.score - a.score).slice(0, 10);
+  $('list').innerHTML = rows.length ? rows.map(r => `<li>${String(r.name).replace(/[<>&]/g, '')} — ${r.score}점</li>`).join('') : '<li>아직 기록이 없어요</li>';
+}
+
+newHoop(); reset(); hud(); loadBoard(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
