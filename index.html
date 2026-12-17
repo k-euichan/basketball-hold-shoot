@@ -61,6 +61,7 @@ const $ = id => document.getElementById(id);
 let score = 0, balls = 10, streak = 0, best = +localStorage.getItem('bb_best') || 0;
 let hoop, ball, charging = false, power = 0, dir = 1, state = 'ready', msgT = 0, over = false;
 let shake = 0, net = 0, rings = [], parts = [];
+let cam = {z: 1, x: W / 2, y: H / 2}, ts = 1, tension = 0, flash = 0, callout = null;   // 카메라 / 슬로모션 / 긴장 연출
 
 // ----- 드리블하는 선수 (랜덤 속도/높이/위치) -----
 const pl = {x: 150, tx: 150, wait: 1, t: 0, spd: 5, spdT: 1, amp: 35};
@@ -83,7 +84,7 @@ function newHoop(instant) {
   else { hoop.tx = x; hoop.ty = y; }
 }
 function reset() {
-  ball = {x: pl.x + 28, y: BALL_FLOOR, vx: 0, vy: 0, scored: false, hit: 0};
+  ball = {x: pl.x + 28, y: BALL_FLOOR, vx: 0, vy: 0, scored: false, rim: 0, board: 0, focus: false, endT: -1};
   state = 'ready'; power = 0; dir = 1;
 }
 function say(t) { $('msg').textContent = t; msgT = 70; }
@@ -104,7 +105,12 @@ function collidePoint(p, r) {
   const dx = ball.x - p.x, dy = ball.y - p.y, d = Math.hypot(dx, dy);
   if (d < R + r && d > 0) {
     const nx = dx / d, ny = dy / d, dot = ball.vx * nx + ball.vy * ny;
-    if (dot < 0) { ball.vx -= 1.7 * dot * nx; ball.vy -= 1.7 * dot * ny; ball.vx *= .8; ball.vy *= .8; ball.hit++; }
+    if (dot < 0) {
+      const e = Math.hypot(ball.vx, ball.vy) < 260 ? 1.2 : 1.55;   // 약하게 맞으면 림 위를 구르듯 통통
+      ball.vx -= e * dot * nx; ball.vy -= e * dot * ny; ball.vx *= .82; ball.vy *= .82;
+      ball.rim++; callout = {t: pick(['쿵!', '탕!', '띠잉~']), life: .9, x: p.x, y: p.y - 20};
+      shake = Math.max(shake, .15);
+    }
     ball.x = p.x + nx * (R + r); ball.y = p.y + ny * (R + r);
   }
 }
@@ -114,13 +120,19 @@ const COLORS = ['#ffd60a', '#ff4d6d', '#4cc9f0', '#80ed99', '#ff9e00', '#c77dff'
 const PH_NORMAL = ['골인!', '나이스 슛!', '들어갔다!', '굿!', '깔끔해요!', '캬~ 골!'];
 const PH_SWISH = ['SWISH!', '노터치 골인!', '퍼펙트!', '림도 놀랐다!'];
 const pick = a => a[Math.floor(Math.random() * a.length)];
-function celebrate(swish, pts) {
-  let t = swish ? pick(PH_SWISH) : pick(PH_NORMAL);
+const PH_BANK = ['뱅크샷 골인!', '백보드 맞고 쏙!', '유리 맞고 들어갔다!'];
+const PH_ROLL = ['림 한 바퀴 돌고 골인!', '아슬아슬 골인!', '심장 떨어질 뻔!', '림이 뱉을 뻔했다!'];
+function toScreen(wx, wy) { return {x: (wx - cam.x) * cam.z + W / 2, y: (wy - cam.y) * cam.z + H / 2}; }
+function celebrate(kind, pts) {
+  const swish = kind === 'swish';
+  let t = kind === 'swish' ? pick(PH_SWISH) : kind === 'bank' ? pick(PH_BANK) : kind === 'roll' ? pick(PH_ROLL) : pick(PH_NORMAL);
   if (streak >= 3) t = pick([`🔥 ${streak}연속 골인!`, `ON FIRE x${streak}`, `미쳤다! ${streak}연속`]);
   const el = document.createElement('div');
-  el.className = 'pop' + (swish || streak >= 3 ? ' big' : '');
-  el.style.left = Math.max(32, Math.min(66, hoop.x / W * 100)) + '%';
-  el.style.top = Math.max(14, hoop.y / H * 100 - 14) + '%';
+  el.className = 'pop' + (swish || kind === 'roll' || streak >= 3 ? ' big' : '');
+  const sp = toScreen(hoop.x, hoop.y);
+  el.style.left = Math.max(30, Math.min(70, sp.x / W * 100)) + '%';
+  el.style.top = Math.max(16, Math.min(60, sp.y / H * 100 - 10)) + '%';
+  flash = 1;
   el.style.setProperty('--r', (Math.random() * 16 - 8) + 'deg');
   el.style.color = pick(COLORS);
   el.innerHTML = [...t].map((c, i) => `<span style="animation-delay:${i * 45}ms">${c === ' ' ? '&nbsp;' : c}</span>`).join('') + `<em>+${pts}점</em>`;
@@ -146,22 +158,48 @@ function step(dt) {
     power += dir * dt * 0.9;
     if (power >= 1) { power = 1; dir = -1; } else if (power <= 0) { power = 0; dir = 1; }
   }
+  // ----- 카메라 / 슬로모션 (공이 골대에 가까워지면 확대) -----
+  let zt = 1, tsT = 1, cx = W / 2, cy = H / 2;
   if (state === 'flying') {
-    const py = ball.y;
-    ball.vy += G * dt; ball.x += ball.vx * dt; ball.y += ball.vy * dt;
-    rimPoints().forEach(p => collidePoint(p, 4));
-    const bx = hoop.x + hoop.hw + 8;
-    if (ball.x + R > bx && ball.x - R < bx + 8 && ball.y > hoop.y - 90 && ball.y < hoop.y + 8) {
-      if (ball.vx > 0) { ball.vx *= -.55; ball.x = bx - R; ball.hit++; }
+    const dd = Math.hypot(ball.x - hoop.x, ball.y - hoop.y);
+    if (!ball.focus && dd < 330 && ball.vy > -250 && ball.x < hoop.x + 60) ball.focus = true;   // 정점 지나 골대로 접근
+    if (ball.focus && (ball.y > hoop.y + 170 || ball.x > hoop.x + 180 || ball.x < hoop.x - 400)) ball.focus = false;
+    if (ball.focus) {
+      zt = 2.5; cx = Math.max(W / 2 / zt, Math.min(W - W / 2 / zt, hoop.x - 30)); cy = Math.max(H / 2 / zt, Math.min(H - H / 2 / zt, hoop.y + 5));
+      const near = Math.max(0, Math.min(1, (260 - dd) / 130));
+      tsT = 1 - .78 * near;                                        // 가까울수록 느리게
+      if (ball.rim || ball.board) tsT = Math.min(tsT, .35);        // 림/백보드 접촉 후에도 천천히
     }
-    if (!ball.scored && py < hoop.y && ball.y >= hoop.y && ball.vy > 0 && Math.abs(ball.x - hoop.x) < hoop.hw - 6) {
-      ball.scored = true;
-      const swish = ball.hit === 0;
-      streak++; const pts = (swish ? 3 : 2) + Math.min(streak - 1, 3);
-      score += pts; if (score > best) { best = score; localStorage.setItem('bb_best', best); }
-      celebrate(swish, pts); hud();
+  }
+  const k = Math.min(1, dt * (zt > 1 ? 3.2 : 4.5));
+  cam.z += (zt - cam.z) * k; cam.x += (cx - cam.x) * k; cam.y += (cy - cam.y) * k;
+  ts += (tsT - ts) * Math.min(1, dt * 8);
+  tension += ((ball.focus ? 1 : 0) - tension) * Math.min(1, dt * 5);
+  if (flash > 0) flash = Math.max(0, flash - dt * 2.2);
+  if (callout && (callout.life -= dt) <= 0) callout = null;
+
+  if (state === 'flying') {
+    const sdt = dt * ts, N = 4, h = sdt / N;
+    for (let i = 0; i < N; i++) {
+      const py = ball.y;
+      ball.vy += G * h; ball.x += ball.vx * h; ball.y += ball.vy * h;
+      rimPoints().forEach(p => collidePoint(p, 4));
+      const bx = hoop.x + hoop.hw + 8;
+      if (ball.x + R > bx && ball.x - R < bx + 8 && ball.y > hoop.y - 90 && ball.y < hoop.y + 8 && ball.vx > 0) {
+        ball.vx *= -.55; ball.x = bx - R; ball.board++;
+        callout = {t: '쾅!', life: .9, x: bx, y: ball.y - 24}; shake = Math.max(shake, .2);
+      }
+      if (!ball.scored && py < hoop.y && ball.y >= hoop.y && ball.vy > 0 && Math.abs(ball.x - hoop.x) < hoop.hw - 6) {
+        ball.scored = true;
+        const kind = ball.rim ? 'roll' : ball.board ? 'bank' : 'swish';
+        streak++; const pts = (kind === 'swish' ? 3 : 2) + Math.min(streak - 1, 3);
+        score += pts; if (score > best) { best = score; localStorage.setItem('bb_best', best); }
+        celebrate(kind, pts); hud();
+      }
     }
-    if (ball.y > H + 40 || ball.x > W + 60 || ball.x < -60) endShot();
+    if (ball.scored && ball.endT < 0 && ball.y > hoop.y + 70) ball.endT = 1.0;   // 들어간 뒤 잠깐 감상하고 마무리
+    if (ball.endT >= 0 && (ball.endT -= dt) <= 0) endShot();
+    else if (ball.y > H + 40 || ball.x > W + 60 || ball.x < -60) endShot();
     else if (ball.y > BALL_FLOOR && ball.vy > 0 && ball.x > 0) {
       ball.y = BALL_FLOOR; ball.vy *= -.45; ball.vx *= .8;
       if (Math.abs(ball.vy) < 60) endShot();
@@ -172,7 +210,7 @@ function step(dt) {
 function endShot() {
   if (state !== 'flying') return;
   const scored = ball.scored;
-  if (!scored) { streak = 0; say('아쉬워요!'); }
+  if (!scored) { streak = 0; say(ball.rim ? '림이 뱉어냈다… 아쉬워요!' : ball.board ? '백보드만 맞았어요!' : '아쉬워요!'); }
   hud();
   if (balls <= 0) return gameOver();
   if (scored) newHoop();          // 골을 넣었을 때만 골대 이동
@@ -208,6 +246,8 @@ function drawPlayer(shooting) {
 function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H);
   if (shake > 0) ctx.translate((Math.random() - .5) * 14 * shake / .35, (Math.random() - .5) * 14 * shake / .35);
+  ctx.save();
+  ctx.translate(W / 2, H / 2); ctx.scale(cam.z, cam.z); ctx.translate(-cam.x, -cam.y);
   ctx.fillStyle = '#c9893c'; ctx.fillRect(-20, FLOOR, W + 40, H);
   // 골대
   const bx = hoop.x + hoop.hw + 8;
@@ -230,6 +270,22 @@ function draw() {
   ctx.restore();
   // 파티클
   parts.forEach(p => { ctx.save(); ctx.globalAlpha = Math.min(1, p.life); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); ctx.restore(); });
+  ctx.restore();
+  // 긴장감 비네트 + 외침 + 골인 플래시 (화면 좌표)
+  if (tension > .01) {
+    const g = ctx.createRadialGradient(W / 2, H / 2, H * .25, W / 2, H / 2, H * .85);
+    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${.6 * tension})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = `rgba(255,255,255,${.85 * tension})`; ctx.font = 'bold 15px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('들어갈까…?', W / 2, 40); ctx.textAlign = 'start';
+  }
+  if (callout) {
+    const s = toScreen(callout.x, callout.y), a = Math.min(1, callout.life * 2);
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(s.x, s.y - (0.9 - callout.life) * 30);
+    ctx.font = '900 34px sans-serif'; ctx.textAlign = 'center'; ctx.lineWidth = 6; ctx.strokeStyle = '#000'; ctx.strokeText(callout.t, 0, 0);
+    ctx.fillStyle = '#ffd60a'; ctx.fillText(callout.t, 0, 0); ctx.restore();
+  }
+  if (flash > 0) { ctx.fillStyle = `rgba(255,240,150,${.45 * flash})`; ctx.fillRect(0, 0, W, H); }
   // 파워 게이지
   const gx = 30, gy = 120, gw = 22, gh = 300;
   ctx.fillStyle = '#0006'; ctx.fillRect(gx, gy, gw, gh);
